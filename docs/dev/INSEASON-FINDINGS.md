@@ -1005,6 +1005,84 @@ overwritten by the lock-blind pass. The fallback is now board-less runs only
 
 ---
 
+## 2026 season review (Dec 29) — what sixteen weeks of logs say
+
+10-5, fourth seed, lost the week 16 semifinal 95.7 to 136.3. Fifth of twelve
+in points scored, fifth in all-play record, seventh in total points from the
+drafted roster. Sources: 169 run logs, Sleeper's weekly projections and
+results, and league matchups. One season is one sample: everything below that
+is a tuning claim is a **Hypothesis**.
+
+| What was graded | Result |
+| --- | --- |
+| Lineup, weeks 1-16 | started 2,005; tool's order 2,044; Sleeper's raw projections 2,013; perfect hindsight 2,241 |
+| Firm start/sit rows | 15 of 27 right, +2.4 a row (interval -1.3 to +6.2) |
+| Toss-up start/sit rows | 5 of 10 right, +1.5 a row (interval -6.2 to +8.1) |
+| FORM dials, own roster | 180 rows, added 100 points of error; -0.9 a game (interval -1.3 to -0.4) |
+| FORM dials, whole NFL, weeks 4-16 | 3,114 player-weeks, error up 0.32 a player (0.24 to 0.42); always positive, +1.8 on average |
+| Vegas | 140 games, no effect; no league-wide signal at any position either |
+| Weather | 23 games, +0.7 a game (-0.4 to +1.9), unproven |
+| Opponent correlation | 31 games, +0.4 a game (+0.1 to +0.7) |
+| Kalshi prop scores | no signal before kickoff (correlation -0.00, interval -0.04 to +0.05) |
+
+Notes on reading it:
+
+- The tool's 31-point edge over raw projections comes from about five weeks and
+  mostly from one player in week 12, so it is not evidence of an edge.
+- The league-wide FORM grade uses cached projections most of which carry a
+  last-modified time after kickoff. The own-roster grade uses pre-kickoff logs
+  and agrees with it.
+- Centring FORM within position removes the bias and leaves nothing: error is
+  still up 0.03, and start/sit calls it flips lose 0.6 a flip (-1.3 to +0.1).
+- Scoring the Kalshi log without cutting at kickoff shows a false +0.06
+  correlation, because the log keeps recording after games start.
+- Both empty starting slots (RB week 3, WR week 12) were Monday players, benched
+  while ahead of an opponent with nobody left. That looks deliberate; the
+  week 12 push still said to start him.
+
+### Queue for 2027
+
+**Before the draft**
+
+- **S1 — FORM dials.** Set all five to 0.0, or re-run the backtest with a centred
+  score and require it to beat zero. Supersedes W5 and W8.
+- **S2 — the grader cannot propose on FORM.** `week_grade.FAMILY_DIALS` has no
+  entry for "research trend/volatility", so the one family that measured harmful
+  all season never produced a proposal. **Bug** (missing case).
+- **S3 — tight end.** 117 started points, ninth in the league, median 162. The
+  best-projected free agent averaged 6.6 against 7.0 started in weeks 4-16, so
+  streaming did not fix it. Test an earlier tight end in the draft harness.
+- **S4 — quarterback timing.** Five of the top eleven quarterbacks went
+  undrafted; the round 7 pick finished twelfth. Test waiting longer.
+- **S5 — preseason checks.** Three August runs, before the draft, recommended
+  claiming Gibbs and Robinson for an empty roster. Gate on a completed draft.
+  **Bug**
+
+**Before week 1**
+
+- **S6 — stop when the season ends.** Checks keep running after elimination.
+- **S7 — missed check.** Monday Sep 28 (PHI at CHI, Swift on the roster) never
+  fired and nothing said so. Find out why, and report a missed slot next run.
+- **S8 — protect a won week.** When ahead with the opponent finished, do not
+  push "start him, slot was empty". **Design**
+- **S9 — Kalshi.** Stop logging at kickoff if it is kept at all; retiring it is
+  reasonable on this evidence.
+- **S10 — alerts that always fire.** The usage and divergence coverage alerts
+  appeared in every run from week 4, the unmodeled-rules alert in all 169.
+
+**Revisit, lower priority**
+
+- **S11 — Vegas and opponent weights.** Vegas did nothing; opponent may be too
+  weak. Both need a backtest, not a dial move from this table.
+- **S12 — kicker and defense level.** Sleeper's projections omit three-and-outs
+  (4.7 a game here) and 50+ yard field goals go unscored (about 1.4 projected).
+  Both are near-constant, so rankings barely move; only the shown number is low.
+- **S13 — grade the November changes.** TE streaming and the open-spot stash
+  shipped on single events, with no backtest.
+- W3, W9 and W10 below stay open; nothing here answers them.
+
+---
+
 ## The queue
 
 ### W10 — should the drop ordering weigh this week at all? — **open, Hypothesis**
