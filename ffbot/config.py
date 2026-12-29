@@ -1618,6 +1618,13 @@ class SeasonConfig:
     # `ros_blend` itself: a taste, hand-set once, no slider (see config.yml).
     stream_ros_blend: float | None = 0.25
 
+    # An OPEN bench spot costs nothing to fill, so the plan fills it with the
+    # best free-agent RB/WR (or TE when TE is not streamed) by rest-of-season
+    # value even though he cannot crack this week's lineup -- the `gain <= 0`
+    # bar exists to price a drop, and there is no drop. Off = the old
+    # behaviour (an open spot stays open unless someone clears every bar).
+    stash_open_spot: bool = True
+
     # Minimum blended gain a waiver/stream recommendation must clear to be
     # recommended AT ALL, as a fraction of this week's decision scale
     # (`week.decision_scale`), divided by how much of the position's
@@ -2301,6 +2308,11 @@ class ResearchConfig:
     injury_report_weekday: str = "fri"
     injury_report_hour: int = 17
     official_source_domains: list[str] = field(default_factory=lambda: list(OFFICIAL_SOURCE_DOMAINS))
+    # The CLI login expires silently; `autorun` probes it this often while it
+    # works, and every poll while it is broken (pushing at most every
+    # `auth_nag_hours`). 0 turns the probe off.
+    auth_check_hours: float = 6.0
+    auth_nag_hours: float = 3.0
 
 
 @dataclass

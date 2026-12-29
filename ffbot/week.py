@@ -956,6 +956,9 @@ def opponent_overlap(position: str, team: str, index: dict[str, dict[str, set[st
     return 0.0, ""
 
 
+SAME_GAME_MARKER = "is started against your own"
+
+
 def same_game_conflicts(plan: LineupPlan, weekly: WeeklyIntel) -> list[str]:
     """Warn when your own started DEF and a started offensive player are on
     opposite sides of the same game — the DEF's whole job is stopping the
@@ -979,13 +982,17 @@ def same_game_conflicts(plan: LineupPlan, weekly: WeeklyIntel) -> list[str]:
 
     out: list[str] = []
     for def_team, def_player in def_starters:
+        # A game that has kicked off is a fact, not a lineup defect: nothing
+        # can be changed, so naming it is noise (2026-11-16).
+        if def_player.game_locked:
+            continue
         game = weekly.games.get(def_team)
         if game is None or not game.opponent:
             continue
-        conflicting = offense_by_team.get(game.opponent)
+        conflicting = [p for p in offense_by_team.get(game.opponent, ()) if not p.game_locked]
         if conflicting:
             names = ", ".join(sorted(p.name for p in conflicting))
-            out.append(f"{def_player.name} (DEF) is started against your own {names}")
+            out.append(f"{def_player.name} (DEF) {SAME_GAME_MARKER} {names}")
     return out
 
 
@@ -1533,16 +1540,22 @@ def build_roster_status(
 
 
 def _week_score(
-    roster: Sequence[Player], extra: Player | None, roster_positions: dict[str, int], cfg: Config
+    roster: Sequence[Player], extra: Player | None, roster_positions: dict[str, int], cfg: Config,
+    week: int | None = None,
 ) -> float:
     """Starting-lineup total using each `Player`'s OWN `projected_points` —
     the this-week-scale analog of `draft._season_score`, which always reads
     season-scale points off the board instead. Used only for `ros_blend`,
     where "this week's number" has to come from the roster as the caller
     actually passed it in, not from a re-lookup against the season board.
+
+    `week` makes a ROSTERED player on bye unable to start. Without it a TE on
+    bye still scored his full projection in the baseline, so a free-agent TE
+    "gained" ~0 against an EMPTY slot and no add was ever recommended
+    (2026-11-18, Pitts on bye). It never touches the rest-of-season side.
     """
     players = list(roster) if extra is None else list(roster) + [extra]
-    plan = optimize(players, roster_positions, None, cfg)
+    plan = optimize(players, roster_positions, week, cfg)
     return sum(p.projected_points or 0.0 for _, p in plan.assignments)
 
 
@@ -1987,7 +2000,7 @@ def waiver_candidates(
         trace.scanned = len(available)
 
     base_score = _season_score(pool, roster_keys, None, cfg)
-    week_base = _week_score(roster, None, roster_positions, cfg)
+    week_base = _week_score(roster, None, roster_positions, cfg, week)
     # The unit every priority cost below is denominated in. Same number
     # `gameplan.build_gameplan` computes for its own rows, so a claim priced
     # here and one priced there cannot disagree.
@@ -2165,7 +2178,7 @@ def waiver_candidates(
                 selected_position=BENCH, team=bp.team, bye_week=bp.bye_week,
                 projected_points=candidate_week_pts,
             )
-            week_gain = _week_score(roster, candidate_player, roster_positions, cfg) - week_base
+            week_gain = _week_score(roster, candidate_player, roster_positions, cfg, week) - week_base
 
             blend = effective_ros_blend(bp.position, cfg)
             gain = blend * ros_gain + (1.0 - blend) * week_gain

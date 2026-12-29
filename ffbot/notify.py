@@ -51,6 +51,9 @@ def _default_opener(req: urllib.request.Request) -> bytes:
 
 
 def _default_runner(args: list[str], **kwargs) -> "subprocess.CompletedProcess":
+    # Under pythonw (the scheduled autorun) there is no console, so a console
+    # child like powershell.exe would pop up its own window; suppress it.
+    kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return subprocess.run(args, capture_output=True, timeout=20, **kwargs)
 
 

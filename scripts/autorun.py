@@ -693,6 +693,13 @@ def actionable_summary(run: "week_report.ReportRun", min_waiver_net: float, cfg=
         # is how "Brissett: BN -> QB" reached the phone on 2026-10-11.
         sections["START/SIT"] = _lineup_fallback_lines(run)
 
+    # Your own DEF facing your own QB/K/pass-catchers is a lineup defect the
+    # optimizer cannot see, and it lived only in the brief's alerts -- which
+    # never reach a push (it cost a week on 2026-10-18). A START/SIT row.
+    conflicts = conflict_lines(run)
+    if conflicts:
+        sections["START/SIT"] = [*sections.get("START/SIT", []), *conflicts]
+
     # MONITOR is added ONLY once the decision sections have proved
     # non-empty. A speculative row may ride along on a message already
     # going out; it may never be the reason one is sent -- it is by
@@ -998,6 +1005,71 @@ def _merged_ir(rows) -> set:
     return {getattr(r, "via_ir", "") for r in rows if getattr(r, "via_ir", "")}
 
 
+def auth_probe(cfg: Config, state: dict, now: datetime, *, probe=None, send=None) -> None:
+    """Probe the research CLI's login on a throttle and push when it is dead.
+
+    State lives under `_auth` in the autorun state file: `checked_at`, `ok`
+    and `pushed_at`. Healthy -> re-probe every `auth_check_hours`; broken ->
+    re-probe every poll, push at most every `auth_nag_hours`. A dead login
+    otherwise surfaces only as a failed research pass minutes before kickoff.
+    """
+    rc = cfg.research
+    if not rc.enabled or rc.auth_check_hours <= 0:
+        return
+    last = state.get("_auth") or {}
+    checked = _parse_dt(last.get("checked_at"))
+    if last.get("ok", True) and checked is not None and now - checked < timedelta(hours=rc.auth_check_hours):
+        return
+    if probe is None:
+        from ffbot import research
+
+        probe = research.check_login
+    ok, reason = probe(rc)
+    entry = {"checked_at": now.isoformat(timespec="seconds"), "ok": ok, "pushed_at": last.get("pushed_at")}
+    state["_auth"] = entry
+    if ok or cfg.notify.channel == "off":
+        return
+    pushed = _parse_dt(last.get("pushed_at"))
+    if pushed is not None and now - pushed < timedelta(hours=rc.auth_nag_hours):
+        return
+    if send is None:
+        from ffbot import notify
+
+        send = lambda t, b: notify.send(cfg.notify, t, b)  # noqa: E731
+    for alert in send("Claude login problem -- research will FAIL", reason):
+        print(f"autorun: notify: {alert}", file=sys.stderr)
+    entry["pushed_at"] = now.isoformat(timespec="seconds")
+
+
+def _parse_dt(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def conflict_lines(run: "week_report.ReportRun") -> list[str]:
+    """Rows for `week.same_game_conflicts`, taken from the brief's alerts --
+    but only a conflict the plan ALSO acts on: one of the players named in it
+    is benched or dropped by a START/SIT row. Naming a defect and then not
+    recommending a change to either player gave the manager nothing to do
+    (2026-11-16). With no plan there is no recommendation, so no row."""
+    from ffbot import week
+
+    alerts = getattr(getattr(run, "brief", None), "alerts", None) or []
+    plan = getattr(run, "plan", None)
+    changed = {getattr(m, "bench_name", "") for m in (getattr(plan, "start_sit", None) or ())} - {""}
+    out = []
+    for a in alerts:
+        if week.SAME_GAME_MARKER not in a:
+            continue
+        head, _, tail = a.partition(week.SAME_GAME_MARKER)
+        named = {head.replace("(DEF)", "").strip(), *(n.strip() for n in tail.split(","))}
+        if named & changed:
+            out.append(f"  CONFLICT {a}")
+    return out
+
+
 def start_sit_lines(run: "week_report.ReportRun", limit: int = 4) -> list[str]:
     """Pure lineup work -- the moves NOT already carried by an add's line.
 
@@ -1207,7 +1279,7 @@ def _claim_outcome_lines(run: "week_report.ReportRun", say_none: bool = False) -
 
 
 def post_waiver_summary(run: "week_report.ReportRun", cfg) -> list[str]:
-    """The Wednesday free-agent check: what the run did with your claims,
+    """The Wednesday free-agent check: any START/SIT the plan holds, what the run did with your claims,
     then who to pick up. The rival-claim demand signal is knowable here and
     not on Tuesday, so MONITOR carries it (`pre_run=False`)."""
     min_net = cfg.notify.min_waiver_net
@@ -1220,7 +1292,11 @@ def post_waiver_summary(run: "week_report.ReportRun", cfg) -> list[str]:
     ir_lines, _ = ir_move_lines(run, _merged_ir(rendered))
     adds = [*ir_lines, *adds]
     outcomes = _claim_outcome_lines(run)
-    if not adds and not outcomes:
+    # The lineup moves the plan already holds ride along (2026-11-12): a bye
+    # starter sat in the lineup all week because only Thursday's check
+    # carried START/SIT, and the manager reads the Wednesday push.
+    lineup = start_sit_lines(run) if run.plan is not None and run.plan.start_sit else []
+    if not adds and not outcomes and not lineup:
         # MONITOR alone must never make a check "actionable" -- it is
         # information, not work. With nothing to do, the heartbeat carries
         # it instead, the same rule that stops a speculative row from ever
@@ -1228,7 +1304,7 @@ def post_waiver_summary(run: "week_report.ReportRun", cfg) -> list[str]:
         return []
     # What the run did with your claims is a WAIVERS row, not its own
     # "WAIVER RESULTS" block -- four sections and nothing else.
-    sections = {"ADD/DROP": adds, "WAIVERS": [f"  {o}" for o in outcomes],
+    sections = {"START/SIT": lineup, "ADD/DROP": adds, "WAIVERS": [f"  {o}" for o in outcomes],
                 "MONITOR": monitor_lines(run, cfg, pre_run=False)}
     body = render_sections(sections)
     return [body] if body else []
@@ -1530,6 +1606,9 @@ def main(argv: list[str] | None = None) -> int:
     state_path = Path(args.state_file)
     state = _load_state(state_path)
     fired: set[str] = set(state.get(f"{season}-w{week_num:02d}", []))
+
+    auth_probe(cfg, state, now)
+    _save_state(state_path, state)
 
     due = [t for t in triggers if _is_due(t, now, fired)]
     if not due:

@@ -1127,6 +1127,10 @@ class TestFireWithResearch:
 
         from ffbot import research as research_mod
 
+        # The login probe must never reach the real CLI: with an expired
+        # login on the dev machine it pushed a second message and failed these.
+        monkeypatch.setattr(research_mod, "check_login", lambda cfg, **kw: (True, ""))
+
         outcome = result if result is not None else research_mod.ResearchResult(
             ok=True, overrides=["Starter A: O (nfl.com)"], transcript="Set Starter A to O.",
         )
@@ -1401,3 +1405,52 @@ class TestAMergedCheckCoversEveryTeamInIt:
         # Starter names left the all-clear body entirely on 2026-09-20; the
         # merge itself is pinned by the trigger tests above.
         assert body == ""
+
+
+class TestAuthProbe:
+    def _cfg(self):
+        from ffbot.config import Config
+        cfg = Config()
+        cfg.research.enabled = True
+        cfg.notify.channel = "ntfy"
+        return cfg
+
+    def test_dead_login_pushes_once_then_nags_after_the_window(self):
+        from datetime import datetime, timedelta
+        cfg, state, sent = self._cfg(), {}, []
+        t0 = datetime(2026, 10, 18, 8, 0)
+        probe = lambda rc: (False, "login expired")  # noqa: E731
+        send = lambda t, b: sent.append((t, b)) or []  # noqa: E731
+        autorun.auth_probe(cfg, state, t0, probe=probe, send=send)
+        autorun.auth_probe(cfg, state, t0 + timedelta(minutes=15), probe=probe, send=send)
+        assert len(sent) == 1
+        autorun.auth_probe(cfg, state, t0 + timedelta(hours=3, minutes=1), probe=probe, send=send)
+        assert len(sent) == 2
+
+    def test_healthy_login_is_throttled_and_silent(self):
+        from datetime import datetime, timedelta
+        cfg, state, calls = self._cfg(), {}, []
+        t0 = datetime(2026, 10, 18, 8, 0)
+        def probe(rc):
+            calls.append(1)
+            return True, ""
+        autorun.auth_probe(cfg, state, t0, probe=probe, send=lambda t, b: pytest.fail("pushed"))
+        autorun.auth_probe(cfg, state, t0 + timedelta(hours=1), probe=probe, send=lambda t, b: pytest.fail("pushed"))
+        assert len(calls) == 1
+
+    def test_research_off_never_probes(self):
+        from datetime import datetime
+        cfg = self._cfg()
+        cfg.research.enabled = False
+        autorun.auth_probe(cfg, {}, datetime(2026, 10, 18), probe=lambda rc: pytest.fail("probed"))
+
+    def test_check_login_classifies_expired_oauth(self):
+        from types import SimpleNamespace
+        from ffbot import research
+        from ffbot.config import ResearchConfig
+        cfg = ResearchConfig(claude_path=__file__)
+        bad = lambda *a, **k: SimpleNamespace(stdout=b"Failed to authenticate: OAuth session expired", stderr=b"", returncode=1)  # noqa: E731
+        ok, reason = research.check_login(cfg, runner=bad)
+        assert not ok and "/login" in reason
+        good = lambda *a, **k: SimpleNamespace(stdout=b"ok", stderr=b"", returncode=0)  # noqa: E731
+        assert research.check_login(cfg, runner=good) == (True, "")

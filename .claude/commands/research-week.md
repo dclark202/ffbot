@@ -30,7 +30,11 @@ $ARGUMENTS
    quarterback's projection by 21%. `wind_mph`/`precip_pct` are only a fallback:
    the live Open-Meteo forecast overrides them whenever it has a reading, so
    prefer leaving them out and describing weather in `note`.
-5. Set `generated:` to the current date and time (e.g. `"2026-09-13T11:05"`) and
+5. **The file must load as YAML.** Put every text value (`note`, `source`,
+   `venue`, `source_notes`, ...) in double quotes: an unquoted colon, as in
+   `note: Kickoff (Lincoln Financial Field): 39F`, breaks the whole file and the
+   check then runs without any of your research.
+6. Set `generated:` to the current date and time (e.g. `"2026-09-13T11:05"`) and
    `source_notes:` to one line naming what you consulted.
 
 ## What to research

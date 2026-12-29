@@ -178,6 +178,15 @@ class TestFreeAgentMessage:
         add_name="Kansas City Chiefs", drop_name="Detroit Lions", status="complete", note="", processed_at=CLEARS,
     )
 
+    def test_lineup_moves_are_sent_even_with_nothing_to_add(self):
+        # 2026-11-12: a bye-week starter sat in the lineup because Wednesday's
+        # push only knew claims and adds, and the quiet heartbeat hid the swap.
+        run = _run(start_sit=[LINEUP])
+        title, body = autorun.notification_for(run, _trigger("post_waiver"), _cfg(), {})
+        lines = body.splitlines()
+        assert lines[0] == "START/SIT" and "nothing worth adding" not in title
+        assert any("Swift" in l or "Judkins" in l for l in lines)
+
     def test_claim_outcomes_then_free_agent_adds_with_where_they_start(self):
         add = _row("add", "Green Bay Packers", 2.6, week_gain=3.7, on_waivers=False, backups=("San Francisco 49ers",))
         run = _run([add], start_sit=[ADD_START], loaded=_loaded(claim_outcomes=[self.OUTCOME]))

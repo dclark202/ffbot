@@ -33,6 +33,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Sequence
 
+from . import availability as availability_mod
 from . import denial, policy
 from . import week as weekmod
 from .board import Board, BoardPlayer, to_player
@@ -1528,6 +1529,41 @@ def build_gameplan(
         next_uid -= 1
         accepted_adds.append(row)
 
+    # An open spot nobody cleared a bar for: fill it with the best free-agent
+    # bench stash. Appended to `accepted_adds` only -- never to `added_players`
+    # -- so it cannot seat anyone or change a START/SIT.
+    if open_spots > 0 and cfg.season.stash_open_spot and not naive and len(accepted_adds) < limit:
+        taken = {normalize_name(r.add_name) for r in accepted_adds} | {normalize_name(r.add_name) for r in claims}
+        stash_positions = {"RB", "WR", "TE"} - stream_positions
+        best = None
+        for bp in pool.players:
+            nm = normalize_name(bp.name)
+            if bp.position.upper() not in stash_positions or nm in rostered_names or nm in taken:
+                continue
+            av = loaded.availability.status_for(bp.name, bp.team) if loaded.availability is not None else None
+            if av is None or av.status != availability_mod.FREE_AGENT:
+                continue  # unknown or on waivers: not a free add
+            if bp.points and (best is None or bp.points > best.points):
+                best = bp
+        if best is not None:
+            ros_pw = _per_week(best.points or 0.0, weeks_remaining)
+            week_pts, on_bye = weekmod.candidate_week_points(
+                best, week_num, weekly, loaded.weekly_points, weeks_remaining, cfg.season,
+            )
+            row = AddDropRec(
+                kind="add", position=best.position, add_name=best.name, add_team=best.team,
+                net=ros_pw, value=ros_pw, on_bye=on_bye, availability=av,
+                reasons=(f"bench stash for the open spot: {ros_pw:.1f}/wk rest-of-season",),
+                add_metrics=metrics.for_name(best.name, best.position),
+                decision=DecisionMetrics(
+                    net=ros_pw, value=ros_pw, ros_gain_per_week=ros_pw, week_gain=0.0,
+                    decision_scale=scale, weeks_remaining=weeks_remaining,
+                ),
+            )
+            row.text = _adddrop_text(row)
+            accepted_adds.append(row)
+            open_spots -= 1
+
     added_players = [p for p in added_players if p is not None]
     added_ids = frozenset(p.player_id for p in added_players)
     dropped_names = {p.name for p in dropped_players}
@@ -1605,10 +1641,41 @@ def build_gameplan(
             for r in claims
         ]
 
+    # A streaming slot already filled by an accepted add in this same plan
+    # has a NEW incumbent: the added player. A claim at that position is
+    # priced against him, not against the player he replaces (a K on bye
+    # made every waiver kicker look +8.0 while the free-agent kicker in the
+    # same push already fixed the slot), and it never reaches for an
+    # unrelated position's drop.
+    filled_stream = {
+        r.position.upper(): r.add_name for r in accepted_adds
+        if r.kind != "wait" and r.position.upper() in stream_positions
+    }
+
     resolved_claims: list[AddDropRec] = []
     for row in claims:
         if bp_by_name.get(normalize_name(row.add_name)) is None:
             row.text = _adddrop_text(row)
+            resolved_claims.append(row)
+            continue
+        incumbent = None
+        if row.position.upper() in filled_stream:
+            incumbent = next(
+                (p for p in post_roster if p.name == filled_stream[row.position.upper()]), None,
+            )
+        if incumbent is not None:
+            inc_m = metrics.for_player(incumbent, week=week_num)
+            add_ros = row.add_metrics.ros_proj if row.add_metrics else 0.0
+            ros_pw = ((add_ros or 0.0) - (inc_m.ros_proj or 0.0)) / max(1, weeks_remaining)
+            row = replace(
+                row, drop_name=incumbent.name, drop_team=incumbent.team,
+                drop_reason="streaming " + row.position.upper(), drop_metrics=inc_m,
+            )
+            row = _with_consequence(row, incumbent)
+            wk = row.if_clears.week_delta if row.if_clears and row.if_clears.starts else 0.0
+            if not policy.can_claim(wk, ros_pw, row.position, scale, cfg, pool.predictiveness):
+                continue
+            row.decision = replace(row.decision or DecisionMetrics(), week_gain=wk, ros_gain_per_week=ros_pw)
             resolved_claims.append(row)
             continue
         drop_player = next((p for p in post_roster if p.name == row.drop_name), None)

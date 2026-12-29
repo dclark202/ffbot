@@ -265,3 +265,41 @@ class TestConfig:
     def test_the_shipped_command_file_takes_arguments(self):
         text = (Path(__file__).resolve().parent.parent / research.COMMAND_FILE).read_text(encoding="utf-8")
         assert "$ARGUMENTS" in text
+
+
+class TestRepairPass:
+    """A week file that does not load gets one syntax-only repair pass, shown
+    the parser's error, before anything is rolled back."""
+
+    BROKEN = "week: 2\nplayers:\n  A:\n    note: Kickoff (Lincoln Financial Field): 39F\n"
+
+    def _two_writes(self, env, second, calls):
+        week_path = env[1]
+
+        def run(argv, **kw):
+            calls.append(kw["input"].decode("utf-8"))
+            week_path.write_text(self.BROKEN if len(calls) == 1 else second, encoding="utf-8")
+            return _Proc()
+
+        return run
+
+    def test_a_repaired_file_is_kept(self, env):
+        calls = []
+        fixed = _file({"A": {"note": "Kickoff (Lincoln Financial Field): 39F"}})
+        r = _run(env, runner=self._two_writes(env, fixed, calls), prior=PRIOR)
+        assert r.ok, r.alerts
+        assert len(calls) == 2
+        assert "mapping values are not allowed" in calls[1]
+        assert _player(env, "A").note.startswith("Kickoff (Lincoln Financial Field): 39F")
+
+    def test_a_repair_that_still_fails_rolls_back(self, env):
+        calls = []
+        r = _run(env, runner=self._two_writes(env, self.BROKEN, calls), prior=PRIOR)
+        assert not r.ok and "unreadable" in r.alerts[0]
+        assert len(calls) == 2
+        assert env[1].read_text(encoding="utf-8") == PRIOR
+
+    def test_a_file_that_loads_gets_no_repair_pass(self, env):
+        calls = []
+        r = _run(env, _file({"A": {"note": "x"}}), prior=PRIOR, calls=calls)
+        assert r.ok and len(calls) == 1

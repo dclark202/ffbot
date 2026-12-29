@@ -83,6 +83,8 @@ class ResearchResult:
 
 
 def _default_runner(args: list[str], **kwargs) -> "subprocess.CompletedProcess":
+    # No console under pythonw: keep console children (claude CLI) from opening a window.
+    kwargs.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return subprocess.run(args, **kwargs)
 
 
@@ -140,6 +142,34 @@ def build_argv(claude: str, week_rel: str) -> list[str]:
         "--strict-mcp-config",
         "--output-format", "text",
     ]
+
+
+REPAIR_TIMEOUT_MINUTES = 5
+
+
+def build_repair_prompt(week_rel: str, error: str) -> str:
+    """The second, syntax-only pass after a week file failed to load."""
+    return (
+        f"The research file {week_rel} you just wrote does not load. The loader said:\n\n"
+        f"{error.strip()}\n\n"
+        "Read the file and fix only that problem so it is valid YAML in the shape of "
+        "weekly/week-NN.example.yml: put any text value that contains a colon, '#', or a "
+        "leading quote or bracket inside double quotes. Do not add, remove or change any "
+        "player, game, status, number or note text. Do no research. Reply with one line "
+        "saying what you fixed.\n"
+    )
+
+
+def _read_week(week_path: Path) -> "tuple[dict, Optional[str]]":
+    """The week file's mapping and None, or {} and why it does not load."""
+    from . import week as weekmod
+
+    try:
+        raw = yaml.safe_load(week_path.read_bytes().decode("utf-8")) or {}
+        weekmod.load_weekly_intel(week_path)
+        return raw, None
+    except (weekmod.WeeklyIntelError, yaml.YAMLError, UnicodeDecodeError, ValueError, TypeError, OSError) as exc:
+        return {}, str(exc)
 
 
 def build_prompt(ctx: ResearchContext, week_rel: str, command_text: str) -> str:
@@ -219,10 +249,10 @@ def run_research(
         out = _text(getattr(proc, "stdout", None))
         err = _text(getattr(proc, "stderr", None))
         result.transcript = out.strip()
-        if "not logged in" in (out + err).lower():
+        if is_auth_failure(out + err):
             _restore(week_path, before)
             result.alerts.append(
-                "research didn't run: the Claude Code CLI isn't logged in "
+                "research didn't run: the Claude Code CLI login expired or is missing "
                 f"(run `claude` in a terminal and /login) — {_FALLBACK}"
             )
             return result
@@ -240,12 +270,25 @@ def run_research(
 
         from . import week as weekmod
 
-        try:
-            raw = yaml.safe_load(after.decode("utf-8")) or {}
-            weekmod.load_weekly_intel(week_path)
-        except (weekmod.WeeklyIntelError, yaml.YAMLError, UnicodeDecodeError, ValueError, TypeError) as exc:
+        raw, error = _read_week(week_path)
+        if error is not None:
+            # The model has no shell, so it cannot parse what it wrote; one
+            # stray colon in a note (2026-12-19) cost a whole slot's research.
+            # Show it the parser's error once and let it repair the syntax.
+            try:
+                run(
+                    build_argv(claude, week_rel),
+                    input=build_repair_prompt(week_rel, error).encode("utf-8"),
+                    capture_output=True,
+                    timeout=REPAIR_TIMEOUT_MINUTES * 60,
+                    cwd=str(repo_root),
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            raw, error = _read_week(week_path)
+        if error is not None:
             _restore(week_path, before)
-            result.alerts.append(f"research wrote an unreadable week file ({_tail(str(exc))}) — rolled back, {_FALLBACK}")
+            result.alerts.append(f"research wrote an unreadable week file ({_tail(error)}) — rolled back, {_FALLBACK}")
             return result
 
         changed = False
@@ -263,6 +306,45 @@ def run_research(
         result.ok = False
         result.alerts.append(f"research failed unexpectedly ({_tail(str(exc))}) — rolled back, {_FALLBACK}")
         return result
+
+
+_AUTH_MARKERS = ("not logged in", "failed to authenticate", "oauth session expired")
+
+
+def is_auth_failure(text: str) -> bool:
+    low = text.lower()
+    return any(m in low for m in _AUTH_MARKERS)
+
+
+def check_login(cfg: ResearchConfig, *, runner: Optional[Runner] = None) -> tuple[bool, str]:
+    """Is the headless Claude Code CLI able to run a prompt right now?
+
+    The OAuth login expires silently, and the first sign was a failed
+    research pass an hour before kickoff (2026-10-14 and 2026-10-18). This is
+    the cheap probe `autorun` runs on a throttle so the manager hears about
+    it days ahead. Returns `(ok, reason)`; never raises."""
+    try:
+        claude = resolve_claude(cfg)
+        if claude is None:
+            return False, "Claude Code CLI not found (set research.claude_path)"
+        run = runner if runner is not None else _default_runner
+        try:
+            proc = run(
+                [claude, "-p", "--model", "claude-sonnet-5", "--effort", "low", "--output-format", "text"],
+                input=b"Reply with the single word ok.",
+                capture_output=True,
+                timeout=90,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "the CLI did not answer within 90s"
+        blob = _text(getattr(proc, "stdout", None)) + _text(getattr(proc, "stderr", None))
+        if is_auth_failure(blob):
+            return False, "login expired -- run `claude` in a terminal and /login"
+        if getattr(proc, "returncode", 0) != 0:
+            return False, f"the CLI failed (exit {proc.returncode}: {_tail(blob)})"
+        return True, ""
+    except Exception as exc:  # noqa: BLE001 -- a probe must never take down a check
+        return False, f"login probe failed unexpectedly ({_tail(str(exc))})"
 
 
 def _restore(path: Path, before: Optional[bytes]) -> None:

@@ -670,7 +670,14 @@ season:
   # GUI folds these straight into its add/drop recommendations, no per-run
   # input needed. scripts/week_report.py --stream still overrides this for
   # a one-off CLI run.
-  stream_positions: [K, DEF]
+  #
+  # A streamed position prices an add against the player you ALREADY have
+  # there (swap him out), not against the roster's single worst-hold player.
+  # TE joined K/DEF on 2026-11-18: with Pitts on bye the shared-drop pricing
+  # called a free-agent TE worth ~0 and recommended nothing, and the right
+  # move was simply to drop Pitts. A genuinely great incumbent is never
+  # swapped out -- a swap only surfaces when the candidate beats him.
+  stream_positions: [K, DEF, TE]
 
   # Season-long value blended into this week's number for waiver ranking —
   # 0.0 = pure this-week value, 1.0 = pure rest-of-season value. Stays out
@@ -701,6 +708,13 @@ season:
   # pick up, and this tool recommends one move, not a season of churn.
   # A taste, hand-set once, like ros_blend itself; no slider.
   stream_ros_blend: 0.25
+
+  # An open bench spot is free to fill: no drop, no priority. When one is left
+  # after every real move, recommend the best free-agent RB/WR (TE too when it
+  # is not a streamed position) by rest-of-season value, as insurance for an
+  # injury or bye, even though he cannot crack this week's lineup. 2026-11-28:
+  # "you can always add a wr/rb/te". false = leave the spot open.
+  stash_open_spot: true
 
   # Minimum blended gain a waiver/stream recommendation must clear to be
   # recommended at all, as a fraction of this week's decision scale, divided
@@ -903,6 +917,11 @@ research:
   claude_path: ""              # blank = `claude` on PATH, then ~/.local/bin
   full_timeout_minutes: 30
   slot_timeout_minutes: 15
+  # The CLI login expires silently. autorun probes it every auth_check_hours
+  # while healthy (0 = off) and every poll while broken, pushing "Claude login
+  # problem" at most every auth_nag_hours -- days before a slot needs it.
+  auth_check_hours: 6
+  auth_nag_hours: 3
   # injury_report_weekday/injury_report_hour are LEGACY and read only when
   # autorun.looks is empty. The Friday slot they used to schedule sent the
   # research status line and nothing else -- no lineup, no adds -- so it was

@@ -2380,3 +2380,72 @@ class TestClaimVerdictEconomics:
         _, _, montgomery = week.claim_verdict(13.9, 5, 12, cfg, scale=7.1)
         assert kc is False, "the +0.6 DEF sidegrade is a claim again"
         assert montgomery is True, "the legitimate RB claim was suppressed"
+
+
+class TestSameGameConflictReachesThePush:
+    def test_conflict_becomes_a_start_sit_row(self):
+        import sys
+        from types import SimpleNamespace
+        sys.path.insert(0, "scripts")
+        import autorun
+
+        alert = f"Houston Texans (DEF) {week.SAME_GAME_MARKER} Trevor Lawrence, Cam Little"
+        brief = SimpleNamespace(alerts=["unrelated", alert])
+        acts = SimpleNamespace(start_sit=[SimpleNamespace(bench_name="Cam Little")])
+        run = SimpleNamespace(brief=brief, plan=acts)
+        assert autorun.conflict_lines(run) == [f"  CONFLICT {alert}"]
+        assert autorun.conflict_lines(SimpleNamespace(brief=None)) == []
+
+    def test_a_conflict_the_plan_does_not_act_on_is_not_sent(self):
+        import sys
+        from types import SimpleNamespace
+        sys.path.insert(0, "scripts")
+        import autorun
+
+        alert = f"Houston Texans (DEF) {week.SAME_GAME_MARKER} Trevor Lawrence, Cam Little"
+        brief = SimpleNamespace(alerts=[alert])
+        unrelated = SimpleNamespace(start_sit=[SimpleNamespace(bench_name="Someone Else")])
+        assert autorun.conflict_lines(SimpleNamespace(brief=brief, plan=unrelated)) == []
+        assert autorun.conflict_lines(SimpleNamespace(brief=brief, plan=SimpleNamespace(start_sit=[]))) == []
+        assert autorun.conflict_lines(SimpleNamespace(brief=brief, plan=None)) == []
+
+
+class TestSameGameConflictIgnoresPlayedGames:
+    def test_a_started_game_is_not_a_conflict(self):
+        import dataclasses
+
+        roster_positions = {"QB": 1, "DEF": 1, "BN": 5}
+        roster = [
+            _p("My Qb", "QB", proj=20.0, team="BUF"),
+            _p("My Def", "DEF", proj=10.0, team="MIA"),
+        ]
+        w = week.WeeklyIntel(games={"MIA": week.GameInfo(opponent="BUF")})
+        cfg = Config(roster_positions=roster_positions)
+        plan = week.optimize(roster, roster_positions, None, cfg)
+        assert week.same_game_conflicts(plan, w)
+        locked = [dataclasses.replace(p, game_locked=True) for p in roster]
+        plan = week.optimize(locked, roster_positions, None, cfg)
+        assert week.same_game_conflicts(plan, w) == []
+
+
+class TestWeekScoreHonoursRosteredByes:
+    """2026-11-18: Pitts (TE) was on bye, the TE slot was empty, and the tool
+    said "no free-agent add worth making" -- the baseline lineup still started
+    him at his full projection, so a free-agent TE gained ~0."""
+
+    LAYOUT = {"QB": 1, "TE": 1, "BN": 3}
+
+    def _cfg(self):
+        return Config(roster_positions=self.LAYOUT)
+
+    def test_a_bye_te_does_not_hold_the_slot_against_a_free_agent(self):
+        roster = [_p("My Qb", "QB", proj=20.0), _p("Bye Te", "TE", proj=11.0, bye_week=11)]
+        free_te = _p("Free Te", "TE", proj=9.0)
+        cfg = self._cfg()
+        base = week._week_score(roster, None, self.LAYOUT, cfg, 11)
+        assert base == pytest.approx(20.0)  # the bye TE scores nothing
+        assert week._week_score(roster, free_te, self.LAYOUT, cfg, 11) - base == pytest.approx(9.0)
+
+    def test_without_a_week_nothing_changes(self):
+        roster = [_p("My Qb", "QB", proj=20.0), _p("Bye Te", "TE", proj=11.0, bye_week=11)]
+        assert week._week_score(roster, None, self.LAYOUT, self._cfg()) == pytest.approx(31.0)
